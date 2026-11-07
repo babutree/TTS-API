@@ -2782,6 +2782,55 @@ class UnicodeBoundaryContractTests(unittest.TestCase):
 """
         run_node_contract("index.html", PREFETCH_CONTROLLED_SETUP, assertions)
 
+    def test_letterless_consecutive_markers_and_punctuation_neighbors(self):
+        # 矩阵维度补齐(覆盖率+静态审计)：连续多标记行("分行再分行"分节写法，
+        # 当年换行吞噬 bug 的真实触发文本)与标记行毗邻纯标点行——两类都
+        # 必须整体并入邻段 run，不得产生任何孤立/幻影 run。
+        assertions = r"""
+(async () => {
+  await voicesPromise;
+  updateVoices();
+  document.getElementById('voiceZh').value = 'zf_xiaoxiao';
+  document.getElementById('voiceEnAuto').value = 'af_heart';
+
+  const check = (engineSetup, text, expectRuns, label) => {
+    engineSetup();
+    document.getElementById('t').value = text;
+    allSentences = computeSentences();
+    const runs = buildRunsFrom(0);
+    equal(runs.length, expectRuns, `${label}: expected ${expectRuns} run(s)`);
+    const lines = runs.map(r => r.text.split('\n')).flat();
+    equal(lines.length, text.split('\n').length, `${label}: line parity preserved`);
+    assertOk(runs.every(r => r.text !== '---' && r.text !== '！'),
+      `${label}: no marker/punctuation-only run`);
+    return runs;
+  };
+
+  const autoSetup = () => { document.getElementById('engine').value = 'auto'; };
+  const kokoroZhSetup = () => {
+    document.getElementById('engine').value = 'kokoro';
+    document.getElementById('voice').value = 'zf_xiaoxiao';
+  };
+
+  // 连续双标记行夹在中文之间(真实分节写法)
+  check(autoSetup, ['甲。', '---', '---', '乙。'].join('\n'), 1,
+    'auto consecutive separators between zh');
+  // 开头连续双标记 -> 回看并入后邻(后邻 run 的实际 zh 音色由 stub 决定)
+  const leadRuns = check(autoSetup, ['---', '---', '甲。'].join('\n'), 1,
+    'auto leading consecutive separators');
+  equal(leadRuns[0].voice, 'zf_xiaoxiao',
+    'leading separators join the following zh run (auto zh voice)');
+  // 标记行毗邻纯标点行：两级无字母单元并存
+  check(autoSetup, ['甲。', '！', '---', '乙。'].join('\n'), 1,
+    'auto marker beside pure punctuation');
+  // kokoro zh 音色下同样成立(标记+标点跟随邻段/所选语言)
+  check(kokoroZhSetup, ['甲。', '！', '---', '乙。'].join('\n'), 1,
+    'kokoro-zh marker beside punctuation');
+  finish();
+})().catch(err => { throw err; });
+"""
+        run_node_contract("index.html", PREFETCH_CONTROLLED_SETUP, assertions)
+
     def test_text_limit_counts_astral_code_points_without_splitting_surrogate(self):
         setup = r"""
 globalThis.fetch = async (url) => {

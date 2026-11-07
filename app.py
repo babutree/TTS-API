@@ -2040,7 +2040,19 @@ async def _feed_mp3(
                     async for data in edge_stream:
                         await _write_encoder_input(proc, data, first_audio)
                 finally:
-                    await _close_async_iterator(edge_stream)
+                    # P2 不变量(与 WS synth_edge.feed 同规)：aclose 异常不得
+                    # 顶替 try 体的真实失败原因——body 失败时它只记日志(否则
+                    # 本应 500 的本地故障会被改写成 502)；body 成功时音频已
+                    # 完整喂入，收尾异常也不得把成功打成失败。
+                    # CancelledError 照传(owner 取消优先于一切收尾语义)。
+                    try:
+                        await _close_async_iterator(edge_stream)
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as exc:
+                        logger.warning(
+                            "关闭 Edge 上游流失败(不顶替真实失败原因): %s", exc
+                        )
     finally:
         if kokoro_permit is not None:
             kokoro_permit.release()

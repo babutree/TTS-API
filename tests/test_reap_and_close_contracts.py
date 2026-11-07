@@ -9,7 +9,7 @@ P3: reaping a process that survives kill() must be time-bounded so the ffmpeg
 import asyncio
 import unittest
 
-from _support import import_app_with_fakes
+from _support import FakeProc, FakeWebSocket, import_app_with_fakes
 
 
 class FakeStdin:
@@ -107,7 +107,12 @@ class BoundedReapTests(unittest.IsolatedAsyncioTestCase):
 
 
 class EdgeFeedCloseOrderTests(unittest.IsolatedAsyncioTestCase):
-    """P2: a failing aclose() must not skip stdin.close() nor mask the cause."""
+    """P2: a failing aclose() must not skip stdin.close() nor mask the cause.
+
+    两条用例驱动真实 synth_edge() 内的 feed() 闭包(app.py Edge WS 路径)，
+    仅注入 fake 上游流与 decoder 进程。禁止内联 feed() 副本：副本对 app.py
+    的回归零敏感，会退化为空转锁(空转陷阱由审计确认后改写为真实路径锁)。
+    """
 
     def setUp(self):
         self.app = import_app_with_fakes()
@@ -116,9 +121,23 @@ class EdgeFeedCloseOrderTests(unittest.IsolatedAsyncioTestCase):
     def tearDown(self):
         self.app.logger.disabled = False
 
-    async def test_aclose_failure_keeps_upstream_error_and_closes_stdin(self):
-        proc = ReapFakeProc()
+    def _install(self, stream):
+        """注入 fake 上游流与 decoder；返回可断言 stdin 的 fake 进程。"""
+        proc = FakeProc()
 
+        async def fake_prepare(text, voice, rate, cancel_event=None):
+            return stream, b"au"
+
+        async def fake_decoder(prefetch=False):
+            # 与真实 _create_edge_pcm_decoder 一致先取得配额，配平 reap 的 release。
+            await self.app._ffmpeg_limiter.acquire(prefetch=prefetch)
+            return proc
+
+        self.app._prepare_edge_audio = fake_prepare
+        self.app._create_edge_pcm_decoder = fake_decoder
+        return proc
+
+    async def test_aclose_failure_keeps_upstream_error_and_closes_stdin(self):
         class FailingStream:
             def __aiter__(self):
                 return self
@@ -129,39 +148,20 @@ class EdgeFeedCloseOrderTests(unittest.IsolatedAsyncioTestCase):
             async def aclose(self):
                 raise RuntimeError("ACLOSE_FAILURE")
 
-        stream = FailingStream()
-        logger = self.app.logger
-
-        async def close_edge_stream():
-            await stream.aclose()
-
-        async def feed():
-            try:
-                async for _ in stream:
-                    pass
-            finally:
-                try:
-                    await close_edge_stream()
-                except BaseException as exc:
-                    if isinstance(exc, asyncio.CancelledError):
-                        raise
-                    logger.warning("close failed: %s", exc)
-                finally:
-                    try:
-                        proc.stdin.close()
-                    except Exception:
-                        pass
+        proc = self._install(FailingStream())
 
         with self.assertRaises(RuntimeError) as caught:
-            await feed()
+            await self.app.synth_edge(
+                "text", "en-US-AvaNeural", 1.0,
+                asyncio.Queue(maxsize=32), FakeWebSocket(), asyncio.Event(),
+            )
 
+        # 关闭失败只记日志：真实失败原因(上游错误)不得被 ACLOSE_FAILURE 顶替。
         self.assertEqual(str(caught.exception), "UPSTREAM_EDGE_FAILURE")
+        # aclose() 抛错也不得跳过 stdin.close()，否则 ffmpeg 收不到 EOF 永久阻塞。
         self.assertTrue(proc.stdin.closed)
 
     async def test_cancellation_during_close_still_propagates(self):
-        proc = ReapFakeProc()
-        logger = self.app.logger
-
         class CancelOnClose:
             def __aiter__(self):
                 return self
@@ -172,28 +172,15 @@ class EdgeFeedCloseOrderTests(unittest.IsolatedAsyncioTestCase):
             async def aclose(self):
                 raise asyncio.CancelledError()
 
-        stream = CancelOnClose()
-
-        async def feed():
-            try:
-                async for _ in stream:
-                    pass
-            finally:
-                try:
-                    await stream.aclose()
-                except BaseException as exc:
-                    if isinstance(exc, asyncio.CancelledError):
-                        raise
-                    logger.warning("close failed: %s", exc)
-                finally:
-                    try:
-                        proc.stdin.close()
-                    except Exception:
-                        pass
+        proc = self._install(CancelOnClose())
 
         with self.assertRaises(asyncio.CancelledError):
-            await feed()
+            await self.app.synth_edge(
+                "text", "en-US-AvaNeural", 1.0,
+                asyncio.Queue(maxsize=32), FakeWebSocket(), asyncio.Event(),
+            )
 
+        # CancelledError 是控制信号，必须原样重抛；但嵌套 finally 仍必须关闭 stdin。
         self.assertTrue(proc.stdin.closed)
 
 

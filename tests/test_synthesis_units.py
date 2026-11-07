@@ -129,6 +129,89 @@ class FeedMp3Tests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(permit.release_count, 1)
         self.assertTrue(proc.stdin.closed)
 
+    async def test_edge_body_failure_attribution_survives_failing_aclose(self):
+        # P2 不变量(REST 侧，审计 app.py:2043)：feed 体已抛 _EncoderInputError
+        # 时，finally 中 aclose 的异常只允许记日志，不得顶替真实失败原因——
+        # 否则本应 500(本地 stdin 故障)的错误会被 aclose 的上游错误改写成 502。
+        class BoomStdin:
+            def __init__(self):
+                self.closed = False
+
+            def write(self, data):
+                raise OSError("pipe broken")
+
+            async def drain(self):
+                return None
+
+            def close(self):
+                self.closed = True
+
+        class AcloseBoomStream:
+            def __init__(self):
+                self.aclose_attempts = 0
+
+            def __aiter__(self):
+                return self
+
+            async def __anext__(self):
+                raise StopAsyncIteration
+
+            async def aclose(self):
+                self.aclose_attempts += 1
+                raise RuntimeError("ACLOSE_BROKE")
+
+        proc = FakeProc(stdin=BoomStdin())
+        stream = AcloseBoomStream()
+        with self.assertLogs(self.app.logger, level="WARNING") as captured:
+            with self.assertRaises(self.app._EncoderInputError):
+                await self.app._feed_mp3(
+                    proc, "t", "edge", "en-US-AvaNeural", 1.0,
+                    edge_stream=stream, first_edge_audio=b"au",
+                )
+        self.assertTrue(
+            any("ACLOSE_BROKE" in line for line in captured.output),
+            captured.output,
+        )
+        self.assertEqual(stream.aclose_attempts, 1, "aclose 仍必须被尝试")
+        self.assertTrue(proc.stdin.closed, "stdin 仍必须无条件关闭")
+
+    async def test_edge_aclose_failure_after_success_does_not_fail_feed(self):
+        # P2 不变量另一面：feed 体全部成功后 aclose 失败只记日志——音频已
+        # 完整喂入，收尾异常不得把已成功的传输打成失败(对照 WS 同路径语义)。
+        class OneChunkThenAcloseBoom:
+            def __init__(self):
+                self._yielded = False
+                self.aclose_attempts = 0
+
+            def __aiter__(self):
+                return self
+
+            async def __anext__(self):
+                if self._yielded:
+                    raise StopAsyncIteration
+                self._yielded = True
+                return b"au-rest"
+
+            async def aclose(self):
+                self.aclose_attempts += 1
+                raise RuntimeError("ACLOSE_BROKE")
+
+        proc = FakeProc()
+        stream = OneChunkThenAcloseBoom()
+        first_audio = asyncio.Event()
+        with self.assertLogs(self.app.logger, level="WARNING") as captured:
+            await self.app._feed_mp3(
+                proc, "t", "edge", "en-US-AvaNeural", 1.0, first_audio,
+                edge_stream=stream, first_edge_audio=b"au",
+            )
+        self.assertTrue(first_audio.is_set())
+        self.assertTrue(proc.stdin.closed)
+        self.assertEqual(stream.aclose_attempts, 1)
+        self.assertTrue(
+            any("ACLOSE_BROKE" in line for line in captured.output),
+            captured.output,
+        )
+
     async def test_edge_feed_writes_audio_chunks_and_sets_first_audio(self):
         proc = FakeProc()
         first_audio = asyncio.Event()

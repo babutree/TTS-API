@@ -787,7 +787,12 @@ class OpenAISpeechContractTests(unittest.TestCase):
             return proc
 
         self.app._create_mp3_encoder = hanging_encoder
-        self.app.TTS_SYNTHESIS_TIMEOUT_SECONDS = 0.01
+        # 1.0s 而非更小值：deadline 从 _start_synthesis 入口即启动，过小的值
+        # 在调度停顿(TestClient portal/负载抖动)下会在 proc 创建前耗尽——
+        # 504 仍返回但 proc 不存在，下方 killed/waited 断言翻车(负载下实测)。
+        # 1.0s 时 fake prep 为同步快路径，超时必然落在[首字节读取]阶段，
+        # 本测试要锁的回收契约(killed/waited)才被稳定执行。
+        self.app.TTS_SYNTHESIS_TIMEOUT_SECONDS = 1.0
 
         resp = self.client.post(
             "/v1/audio/speech",
