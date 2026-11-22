@@ -169,7 +169,7 @@ class WsRequestValidationTests(unittest.TestCase):
     def test_oversized_frame_rejected_before_json_parse_and_keeps_alive(self):
         # 帧级长度门必须早于 json.loads：用"语法不完整且超限"的帧验证判定顺序——
         # 若先解析会报"无效的 JSON 请求"，先到长度门则报"过大"。
-        # 长度门为 MAX_TEXT_LENGTH*12+1024(非 BMP 代理对转义最坏 12 倍)，帧须大于它。
+        # 长度门为 MAX_TEXT_LENGTH*12+4096(非 BMP 代理对转义最坏 12 倍，加 4096 信封余量)，帧须大于它。
         oversized = '{"text":"' + "a" * 1300000 + '"'  # 截断，语法不完整
         with self.client.websocket_connect("/ws/tts") as ws:
             ws.send_text(oversized)

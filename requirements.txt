@@ -8,7 +8,11 @@ uvicorn==0.38.0
 websockets==15.0.1
 numpy==2.2.6
 soundfile==0.14.0
-edge-tts==7.2.8
+# edge-tts 版本下限 7.3.1（硬性，勿降级）：微软 2026-11 起把 Sec-MS-GEC 反滥用令牌
+# 从 v1（纯 SHA-256，`Sec-MS-GEC-Version: 1-...`）轮换为 v2（CS64-SHA256 结构，
+# `2-...`）。synthesis 的 wss 握手拒收 v1（403 Invalid response status），而
+# voices-list 端点仍容忍 v1——故障只在合成时暴露，音色列表照常返回。
+edge-tts==7.3.1
 kokoro==0.9.4
 misaki[zh]==0.9.4
 torch==2.12.1+cpu

@@ -783,6 +783,24 @@ function playPcm(chunks, push) {
     }
 }
 
+// 引擎切换时联动音色默认值：两个测试器的 voice 都是自由文本框，旧默认值
+// (zf_xiaoxiao / zh-CN-XiaoxiaoNeural)若不换，切到 edge 会把本地 Kokoro 音色
+// ID 发给微软 → 上游 "Invalid voice" → 迟到归类成 502 上游故障。仅当输入框
+// 里还是另一个引擎的默认值时才替换；用户自改过的值不动，交由服务端报错指引。
+const TESTER_DEFAULT_VOICES = { kokoro: "zf_xiaoxiao", edge: "zh-CN-XiaoxiaoNeural" };
+function syncTesterVoice(prefix) {
+    const engineSel = document.getElementById(prefix + "Engine");
+    const voiceField = document.getElementById(prefix + "Voice");
+    if (!engineSel || !voiceField) return;
+    const engine = engineSel.value;
+    const known = Object.values(TESTER_DEFAULT_VOICES);
+    if (known.includes(voiceField.value.trim())) {
+        voiceField.value = TESTER_DEFAULT_VOICES[engine] || voiceField.value;
+    }
+}
+document.getElementById("ttsEngine").addEventListener("change", () => syncTesterVoice("tts"));
+document.getElementById("wsEngine").addEventListener("change", () => syncTesterVoice("ws"));
+
 // 初始化：应用语言(默认英文)后加载密钥
 applyLang();
 loadKey();

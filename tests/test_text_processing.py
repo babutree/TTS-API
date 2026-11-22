@@ -81,6 +81,24 @@ class CleanTextTests(unittest.TestCase):
         self.assertEqual(app.clean_text("- item"), "item")
         self.assertEqual(app.clean_text("A-B"), "A-B")
 
+    def test_word_internal_double_underscore_preserved(self):
+        # 词内 __ 保护(CommonMark 不在词内开启强调；按粗体删除会把标识符
+        # 黏连成错误单词——审计发现的内容丢失)。词边界 __ 仍按粗体清理。
+        self.assertEqual(app.clean_text("a__b__c"), "a__b__c")
+        self.assertEqual(app.clean_text("snake__case__id"), "snake__case__id")
+        self.assertEqual(app.clean_text("__bold__"), "bold")
+        self.assertEqual(app.clean_text("a __b__ c"), "a b c")
+        self.assertEqual(app.clean_text("A\na__b__c\nB").count("\n"), 2)
+
+    def test_heading_hash_stripped_regardless_of_space(self):
+        # 有意行为(辩证记录，刻意不采 CommonMark)：TTS 语境下行首 # 是纯
+        # 噪声符号，无论后跟空格与否都删除——# 只丢一个噪声符号，无内容
+        # 黏连(与词内 __ 的内容丢失不同)。锁定防止未来被误"修正"。
+        self.assertEqual(app.clean_text("#话题"), "话题")
+        self.assertEqual(app.clean_text("#1 排名"), "1 排名")
+        self.assertEqual(app.clean_text("# 标题"), "标题")
+        self.assertEqual(app.clean_text("A\n#tag\nB").count("\n"), 2)
+
     def test_inline_code_keeps_inner_text(self):
         self.assertEqual(app.clean_text("use `pip install` now"), "use pip install now")
 

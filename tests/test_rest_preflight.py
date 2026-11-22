@@ -257,11 +257,19 @@ class AwaitCleanupTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(owner.done(), "外部取消后仍须等待 cleanup 收尾")
 
             release_cleanup.set()
-            with self.assertRaises(BaseException) as caught:
-                await asyncio.wait_for(owner, 0.2)
+            with self.assertLogs(self.app.logger, level="WARNING") as logged:
+                with self.assertRaises(BaseException) as caught:
+                    await asyncio.wait_for(owner, 0.2)
             self.assertIsInstance(caught.exception, asyncio.CancelledError)
-            self.assertIsInstance(caught.exception.__cause__, RuntimeError)
-            self.assertEqual(str(caught.exception.__cause__), "cleanup failed")
+            # 3.11+ 任务机器保留 raise-from 的 __cause__；3.10 在 must_cancel
+            # 传播窗口会把它替换为裸新 CancelledError(__cause__ 丢失)——
+            # 等效观测锁：__cause__ 或 warning 日志至少其一在场。
+            cause = caught.exception.__cause__
+            self.assertTrue(
+                (isinstance(cause, RuntimeError) and str(cause) == "cleanup failed")
+                or any("cleanup failed" in line for line in logged.output),
+                f"cleanup 失败必须可观测: __cause__={cause!r} logged={logged.output!r}",
+            )
         finally:
             release_cleanup.set()
             if not owner.done():
@@ -295,12 +303,17 @@ class AwaitCleanupTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.wait_for(cleanup_started.wait(), 0.2)
             release_cleanup.set()
 
-            with self.assertRaises(BaseException) as caught:
-                await asyncio.wait_for(owner, 0.2)
+            with self.assertLogs(self.app.logger, level="WARNING") as logged:
+                with self.assertRaises(BaseException) as caught:
+                    await asyncio.wait_for(owner, 0.2)
             self.assertIsInstance(caught.exception, asyncio.CancelledError)
-            self.assertIsInstance(caught.exception.__cause__, RuntimeError)
-            self.assertEqual(
-                str(caught.exception.__cause__), "cleanup failed in finally"
+            # 同上：3.10 丢弃 __cause__，warning 是跨版本等效观测锁。
+            cause = caught.exception.__cause__
+            self.assertTrue(
+                (isinstance(cause, RuntimeError)
+                 and str(cause) == "cleanup failed in finally")
+                or any("cleanup failed in finally" in line for line in logged.output),
+                f"cleanup 失败必须可观测: __cause__={cause!r} logged={logged.output!r}",
             )
         finally:
             release_cleanup.set()
@@ -1602,12 +1615,23 @@ class RequestDisconnectLifecycleTests(unittest.IsolatedAsyncioTestCase):
         try:
             await asyncio.wait_for(response_start_entered.wait(), 0.2)
             owner.cancel()
-            with self.assertRaises(BaseException) as caught:
-                await asyncio.wait_for(owner, 0.2)
+            # 本类 setUp 静音了 logger，而 assertLogs 不理会 disabled——
+            # 断言窗口内必须显式恢复，否则记录在到达前就被丢弃。
+            self.app.logger.disabled = False
+            with self.assertLogs(self.app.logger, level="WARNING") as logged:
+                with self.assertRaises(BaseException) as caught:
+                    await asyncio.wait_for(owner, 0.2)
+            self.app.logger.disabled = True
 
             self.assertIsInstance(caught.exception, asyncio.CancelledError)
-            self.assertIsInstance(caught.exception.__cause__, RuntimeError)
-            self.assertEqual(str(caught.exception.__cause__), "proc.wait failed")
+            # 同上：3.10 丢弃 __cause__，warning 是跨版本等效观测锁。
+            # 功能断言(feed 取消/kill/wait/配额释放)不分版本。
+            cause = caught.exception.__cause__
+            self.assertTrue(
+                (isinstance(cause, RuntimeError) and str(cause) == "proc.wait failed")
+                or any("proc.wait failed" in line for line in logged.output),
+                f"reap 失败必须可观测: __cause__={cause!r} logged={logged.output!r}",
+            )
             self.assertEqual(feed_cancel_calls, 1)
             self.assertTrue(proc.killed)
             self.assertTrue(proc.waited)

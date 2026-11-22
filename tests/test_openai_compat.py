@@ -777,6 +777,23 @@ class OpenAISpeechContractTests(unittest.TestCase):
                     self.assertTrue(created[-1].killed)
                     self.assertTrue(created[-1].waited)
 
+    def test_v1_dict_detail_http_exception_replays_openai_shape(self):
+        # 覆盖缺口(审计)：_start_synthesis_for_request 抛 dict-detail 的
+        # HTTPException 时，/v1 必须原样重放 OpenAI 错误形状并带 X-Request-ID。
+        async def failing(*args, **kwargs):
+            raise self.app.HTTPException(
+                status_code=500,
+                detail={"error": {"message": "boom", "type": "server_error",
+                                   "param": None, "code": "synthesis_failed"}},
+            )
+
+        self.app._start_synthesis_for_request = failing
+        resp = self.client.post("/v1/audio/speech", json={"input": "hi"})
+        self.assertEqual(resp.status_code, 500)
+        self.assertEqual(resp.json()["error"]["message"], "boom")
+        self.assertEqual(resp.json()["error"]["code"], "synthesis_failed")
+        self.assertIn("x-request-id", resp.headers)
+
     def test_encoder_output_timeout_before_first_byte_returns_504(self):
         limiter = self.app.FfmpegLimiter(1)
         self.app._ffmpeg_limiter = limiter

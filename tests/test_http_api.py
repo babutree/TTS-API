@@ -466,6 +466,34 @@ class HttpApiTests(unittest.TestCase):
         self.assertEqual(resp.status_code, 422)
         self.assertFalse(called)
 
+    def test_edge_rejects_local_kokoro_voice_id_before_synthesis(self):
+        # engine=edge + Kongoro 音色 ID：上游只会 "Invalid voice"(客户端错误)，
+        # 迟到则被归类成 502 上游故障。双向校验后 4xx 早拒且不发起合成。
+        called = False
+
+        async def fake_encoder(engine):
+            nonlocal called
+            called = True
+            return FakeProc(stdout=ScriptedStdout([b"MP3DATA"]))
+
+        self.app._create_mp3_encoder = fake_encoder
+        for voice in ("zf_xiaoxiao", "af_heart"):
+            with self.subTest(voice=voice):
+                resp = self.client.post(
+                    "/api/tts",
+                    json={"text": "hello", "engine": "edge", "voice": voice},
+                )
+                self.assertEqual(resp.status_code, 422)
+        self.assertFalse(called)
+
+        # 反向：engine=edge 但未显式给 voice 时走 schema 默认(zf_xiaoxiao)，
+        # 属既有路径——校验层不得误拒(该组合的迟到失败由合成期处理)。
+        default_resp = self.client.post(
+            "/api/tts",
+            json={"text": "hello", "engine": "edge"},
+        )
+        self.assertNotEqual(default_resp.status_code, 422)
+
     def test_edge_preview_rejects_blank_voice_before_synthesis(self):
         self._mark_ready()
         called = False

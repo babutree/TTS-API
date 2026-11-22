@@ -230,6 +230,13 @@ class HalfOpenConnectionTests(unittest.IsolatedAsyncioTestCase):
         # 关键反例：配了合成超时也救不了 queue.put(None)，故此路径必须自带上界。
         await self._run_half_open(1.0)
 
+    async def test_half_open_with_fast_heartbeat_queue_full_no_deadlock(self):
+        # 心跳背压分支回归锁：sender 楔死+队列已满时，beat 的 put_nowait 会撞
+        # QueueFull——必须静默跳过(背压下心跳本就无意义)，不死锁不崩溃。
+        # 心跳间隔压到 0.05s，让 beat 在队列满的窗口内多次触发。
+        self.app.WS_HEARTBEAT_INTERVAL_SECONDS = 0.05
+        await self._run_half_open(0.0)
+
 
 class ControlFrameSendFailureTests(unittest.IsolatedAsyncioTestCase):
     """回归锁：控制帧(error/start/end)发送失败时 handler 必须干净退出。

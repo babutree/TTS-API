@@ -36,6 +36,14 @@ class TTSRequestValidationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.app.TTSRequest(text="hello", engine="kokoro", voice="missing_voice")
 
+    def test_rejects_local_kokoro_voice_id_on_edge_engine(self):
+        # 反向矩阵：本地 Kongoro 音色 ID 发给 Edge 引擎只会拿到上游 "Invalid
+        # voice"(客户端错误)，却因迟到被归类成 502 上游故障——必须 4xx 早拒。
+        for voice in ("zf_xiaoxiao", "af_heart"):
+            with self.subTest(voice=voice):
+                with self.assertRaises(ValueError):
+                    self.app.TTSRequest(text="hello", engine="edge", voice=voice)
+
     def test_edge_request_does_not_validate_voice_against_kokoro_catalog(self):
         req = self.app.TTSRequest(text="hello", engine="edge", voice="arbitrary-edge-voice")
 
@@ -117,6 +125,15 @@ class ParseWsRequestTests(unittest.TestCase):
         self.assertEqual(bad["type"], "error")
         self.assertEqual(edge["type"], "ok")
         self.assertEqual(edge["voice"], "whatever")
+
+    def test_rejects_local_kokoro_voice_id_on_edge_engine(self):
+        for voice in ("zf_xiaoxiao", "af_heart"):
+            with self.subTest(voice=voice):
+                parsed = self.app.parse_ws_request(
+                    {"text": "hi", "engine": "edge", "voice": voice}
+                )
+                self.assertEqual(parsed["type"], "error")
+                self.assertIn("Kokoro", parsed["message"])
 
     def test_rejects_invalid_edge_voice_shape_and_content(self):
         for voice in (None, [], {}, "   ", "bad\nvoice", "bad\ud800voice", "v" * 4096):

@@ -35,6 +35,8 @@
 - Route letterless synthesis units (separators, pure punctuation) to the neighboring language run via cross-sentence backfill (previous run first, then the following one) in `auto` and Kokoro single-voice modes, instead of spawning phantom runs whose cleaned text is empty and fails the whole stream; a fully letterless document falls back to zh in `auto` mode and to the picked voice in Kokoro single-voice mode.
 - Keep Edge upstream-failure attribution in the REST MP3 path: a failing stream `aclose()` during feed cleanup is logged and no longer replaces the real cause (a local stdin failure was misclassified as `502 upstream` instead of `500`), matching the WebSocket path's semantics.
 - Catch `RecursionError` from deeply nested WebSocket JSON payloads and answer with the normal invalid-JSON error frame instead of letting the exception escape the handler.
+- Pin `edge-tts` at `7.3.1` or later: Microsoft rotated the `Sec-MS-GEC` anti-abuse token from v1 (plain SHA-256, `Sec-MS-GEC-Version: 1-...`) to v2 (CS64-SHA256, `2-...`). Older clients fail the Edge synthesis WebSocket handshake with `403 Invalid response status` while the voice-list endpoint still accepts v1, so only synthesis breaks. `tests/test_docs_contracts.py` locks the version floor.
+- Reject local Kokoro voice IDs on the `edge` engine in `POST /api/tts` and WebSocket requests before synthesis: the upstream `Invalid voice` failure used to surface late as a misclassified `502` instead of a client-side `4xx`. The `/api` tester page now swaps its default voice when the engine dropdown changes.
 
 ### Known limits (honest)
 

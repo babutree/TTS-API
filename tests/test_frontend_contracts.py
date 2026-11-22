@@ -2,6 +2,7 @@
 """前端契约测试：直接执行 HTML 内联脚本，避免 JS 逻辑漂移。"""
 import pathlib
 import re
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -216,6 +217,10 @@ def inline_scripts(name):
 
 
 def run_node_contract(name, setup_js, assertion_js):
+    # node 缺失时 skip 而非硬失败(与 test_ws_lifecycle_contracts 的 skipTest
+    # 策略一致)——无 node 环境整片红会淹没真实失败。
+    if shutil.which("node") is None:
+        raise unittest.SkipTest("node unavailable; frontend contracts skipped")
     html_text = (ROOT / name).read_text(encoding="utf-8")
     script = "\n".join(
         [COMMON_JS_STUB, f"const SOURCE_HTML = {html_text!r};", setup_js, inline_scripts(name), assertion_js]
@@ -2445,6 +2450,24 @@ globalThis.AudioContext = class {
   deepEqual(JSON.parse(ttsRequest.opts.body), {
     text: '<speak>Hello</speak>', engine: 'edge', voice: 'en-US-AriaNeural', speed: 1.1, ssml: false,
   }, 'REST tester keeps raw SSML disabled');
+
+  // 引擎切换时音色默认值联动：旧默认值不换会把本地 Kokoro 音色 ID 发给 Edge
+  // (上游 "Invalid voice" → 迟到归类 502)。仅替换仍是另一引擎默认值的输入。
+  document.getElementById('ttsEngine').value = 'edge';
+  document.getElementById('ttsVoice').value = 'zf_xiaoxiao';
+  syncTesterVoice('tts');
+  equal(document.getElementById('ttsVoice').value, 'zh-CN-XiaoxiaoNeural', 'REST tester swaps the engine default voice on engine switch');
+  document.getElementById('ttsEngine').value = 'kokoro';
+  syncTesterVoice('tts');
+  equal(document.getElementById('ttsVoice').value, 'zf_xiaoxiao', 'REST tester swaps back to the Kokoro default voice');
+  document.getElementById('ttsEngine').value = 'edge';
+  document.getElementById('ttsVoice').value = 'custom-voice-id';
+  syncTesterVoice('tts');
+  equal(document.getElementById('ttsVoice').value, 'custom-voice-id', 'REST tester keeps a user-typed voice on engine switch');
+  document.getElementById('wsEngine').value = 'edge';
+  document.getElementById('wsVoice').value = 'zf_xiaoxiao';
+  syncTesterVoice('ws');
+  equal(document.getElementById('wsVoice').value, 'zh-CN-XiaoxiaoNeural', 'WS tester swaps the engine default voice on engine switch');
   finish();
 })().catch(err => { throw err; });
 """
@@ -3002,6 +3025,7 @@ globalThis.fetch = async () => ({ ok: true, json: async () => ({ kokoro: [], edg
 
 // 可控假时钟 + AudioContext：currentTime 手动推进，记录每个 source 的 start(when)。
 let fakeNow = 0;
+globalThis.__bufferLens = [];
 globalThis.__startedWhen = [];
 class FakeParam { constructor(v){ this.value = v; } setValueAtTime(){} }
 class FakeNode {
@@ -3017,7 +3041,7 @@ class FakeAudioContext {
   get currentTime(){ return fakeNow; }
   createGain(){ const n = new FakeNode(); n.gain = new FakeParam(1); return n; }
   createAnalyser(){ const n = new FakeNode(); n.fftSize = 256; n.frequencyBinCount = 128; n.getByteFrequencyData = () => {}; return n; }
-  createBuffer(ch, len, sr){ return { length: len, duration: len / sr, copyToChannel(){} }; }
+  createBuffer(ch, len, sr){ globalThis.__bufferLens.push(len); return { length: len, duration: len / sr, copyToChannel(){} }; }
   createBufferSource(){ return new FakeBufferSource(); }
   resume(){ return Promise.resolve(); }
 }
@@ -3072,13 +3096,19 @@ document.getElementById('engine').value = 'auto';
 
   // 契约4：推进时钟后 pump 继续补排(追赶 writePos)——节流是"按需"而非"排一次就停"。
   __advance(SCHEDULE_AHEAD);
+  __bufferLens.length = 0;  // 只统计本轮(契约4/5)创建的 buffer
   pump();
   assertOk(scheduledPos > posBefore, 'pump resumes scheduling after clock advances');
 
-  // 契约5：source 时长本身受 CHUNK 约束(不会一次排一大块)。
+  // 契约5(重写；原断言为"表达式与自身比较"的恒真式，对回归零判别力——审计发现)：
+  // 本轮创建的每个 buffer 都不超过 CHUNK，且除最后一块外恰为 CHUNK
+  // (scheduledPos 以 CHUNK 步进)。
   const maxChunkSamples = Math.round(SCHEDULE_CHUNK * SAMPLE_RATE);
-  // 首块从 buffer 头排起，验证 scheduledPos 以 CHUNK 步进(除最后一块外)。
-  assertOk(maxChunkSamples === Math.round(SCHEDULE_CHUNK * SAMPLE_RATE), 'chunk sample size is CHUNK-bounded');
+  assertOk(__bufferLens.length >= 1, 'at least one buffer created this round');
+  assertOk(__bufferLens.every(l => l <= maxChunkSamples),
+    'chunk size CHUNK-bounded: ' + JSON.stringify(__bufferLens));
+  assertOk(__bufferLens.slice(0, -1).every(l => l === maxChunkSamples),
+    'all but the last chunk are exactly CHUNK (scheduledPos steps by CHUNK)');
 
   // 契约6：ticker 生命周期——startPlayback 启动、暂停/停止清除。
   startPlayback(0, 0);

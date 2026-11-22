@@ -684,6 +684,34 @@ class StreamMp3Tests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(proc.killed)
         self.assertTrue(proc.waited)
 
+    async def test_stream_response_non_v1_path_uses_detail_shape(self):
+        # 覆盖缺口(审计)：流前失败在 /api 路径返回 {"detail": ...} 而非 OpenAI
+        # 形状——旧客户端错误体契约不得漂移。
+        proc = FakeProc(stdout=ScriptedStdout([b"one"]))
+        feed_task = asyncio.create_task(asyncio.sleep(0))
+        await feed_task
+        proc.returncode = 1  # 编码器非零退出 -> encoder_failed -> 流前 500
+        resp = self.app._Mp3StreamingResponse(
+            proc, feed_task, "edge", "en-US-AvaNeural",
+            media_type="audio/mpeg", headers={"X-Request-ID": "r1"},
+        )
+        resp._scope = {"type": "http", "path": "/api/tts"}
+
+        async def stub_receive():
+            return {"type": "http.disconnect"}
+
+        resp._receive = stub_receive
+        sent = []
+
+        async def send(message):
+            sent.append(message)
+
+        await resp.stream_response(send)
+        self.assertEqual(sent[0]["status"], 500)
+        body = b"".join(m.get("body", b"") for m in sent if m["type"] == "http.response.body")
+        self.assertIn(b'"detail"', body)
+        self.assertNotIn(b'"error"', body)
+
     async def test_stream_eof_while_feed_pending_aborts_and_cancels_feed(self):
         proc = FakeProc(stdout=ScriptedStdout([b"one"]))
         feed_task = asyncio.create_task(asyncio.Event().wait())

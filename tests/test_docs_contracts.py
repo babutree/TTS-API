@@ -404,5 +404,24 @@ class ApiReferenceContractTests(unittest.TestCase):
         self.assertIn("nullable `param`", changelog)
         self.assertIn("silent partial success", changelog.lower())
 
+
+class DependencyFloorContractTests(unittest.TestCase):
+    """依赖版本下限：edge-tts 的 Sec-MS-GEC 令牌方案必须匹配微软当前要求。"""
+
+    def test_edge_tts_pin_meets_gec_v2_floor(self):
+        requirements = (ROOT / "requirements.txt").read_text(encoding="utf-8")
+        match = re.search(r"^edge-tts==(\d+)\.(\d+)\.(\d+)", requirements, re.MULTILINE)
+        self.assertIsNotNone(match, "requirements.txt 必须钉死 edge-tts 版本")
+        # 微软 2026-11 起把 Sec-MS-GEC 从 v1（纯 SHA-256，`Sec-MS-GEC-Version: 1-...`）
+        # 轮换为 v2（CS64-SHA256，`2-...`）；synthesis 的 wss 握手拒收 v1（403
+        # Invalid response status），voices-list 端点仍容忍 v1，故故障只在合成时
+        # 暴露、音色列表照常。7.3.1 是首个 v2 实现，低于它即回归。
+        self.assertGreaterEqual(
+            tuple(int(part) for part in match.groups()),
+            (7, 3, 1),
+            "edge-tts 钉死版本低于 7.3.1：v1 GEC 令牌会被微软 synthesis 端点拒收(403)",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

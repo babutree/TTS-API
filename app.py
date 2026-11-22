@@ -21,7 +21,7 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException, Quer
 from starlette.websockets import WebSocketState
 from fastapi.responses import FileResponse, Response, JSONResponse, StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from fastapi.exception_handlers import (
     http_exception_handler,
     request_validation_exception_handler,
@@ -1037,6 +1037,15 @@ def clean_text(text: str) -> str:
         text,
     )
 
+    # 词内成对双下划线(如 a__b__c)：CommonMark 不允许 __ 在词内开启强调，
+    # 且按粗体删除会把标识符黏连成错误单词(内容丢失)。与上方星号保护同
+    # 机制：先保护、粗体清理后恢复；行首/紧邻空白的 __ 仍按粗体处理。
+    us_placeholder = new_star_placeholder("us")
+    text = re.sub(
+        r'(?<=[0-9A-Za-z])_{2,}(?=[0-9A-Za-z])',
+        lambda _m: us_placeholder,
+        text,
+    )
     text = re.sub(r'(\*\*|__)(.*?)\1', r'\2', text)  # 粗体
     # 斜体只处理 *...*；不处理 _..._，避免误伤 snake_case 标识符(如 zf_xiaoxiao)
     text = re.sub(r'\*(\S(?:.*?\S)?)\*', r'\1', text)  # 斜体 *text*
@@ -1060,7 +1069,7 @@ def clean_text(text: str) -> str:
     # 引号不发音，但会被 Kokoro 音素化成杂音(尤其结尾引号产生"嗯哼"声)，移除。
     # 直/弯双引号、中文方括号引号、书名号一并去除；保留 ASCII 单引号 ' 以免破坏英文缩写(don't/it's)。
     text = re.sub(r'["“”「」『』《》]', '', text)
-    return text.replace(double_star, "**").replace(single_star, "*")
+    return text.replace(double_star, "**").replace(single_star, "*").replace(us_placeholder, "__")
 
 
 def split_text(text: str):
@@ -1468,6 +1477,20 @@ class TTSRequest(BaseModel):
             raise ValueError("unknown Kokoro voice")
         return cleaned
 
+    @model_validator(mode="before")
+    @classmethod
+    def reject_kokoro_voice_on_explicit_edge(cls, data):
+        # 反向校验(闭合 engine×voice 矩阵)：客户端显式把本地 Kongoro 音色 ID
+        # 发给 Edge 引擎，上游只会报 "Invalid voice"(客户端错误)，却因迟到被
+        # 归类成 502 上游故障。仅门控显式传入的 voice——schema 默认音色是
+        # zf_xiaoxiao(Kongoro)，engine=edge 且未显式给音色是另一条既有路径
+        # (默认值组合，非客户端错误)，保持原语义不误拒。
+        if isinstance(data, dict) and data.get("engine") == "edge":
+            voice = data.get("voice")
+            if isinstance(voice, str) and voice.strip() in KOKORO_VOICE_IDS:
+                raise ValueError(f"Kokoro voice is not an Edge voice: {voice}")
+        return data
+
     @field_validator("ssml")
     @classmethod
     def check_ssml(cls, v):
@@ -1733,6 +1756,12 @@ def parse_ws_request(req: dict):
         return {"type": "error", "message": f"未知合成引擎：{engine}"}
     if engine == "kokoro" and voice not in KOKORO_VOICE_IDS:
         return {"type": "error", "message": f"未知 Kokoro 音色：{voice}"}
+    if engine == "edge" and voice in KOKORO_VOICE_IDS and "voice" in req:
+        # 与 TTSRequest 的双向校验对齐：客户端显式把本地 Kongoro 音色 ID 发给
+        # Edge 引擎只会拿到上游 "Invalid voice"(客户端错误)，早拒避免迟到
+        # 归类成 502。仅门控显式传入(req 含 voice 键)——schema 默认音色是
+        # zf_xiaoxiao，engine=edge 未显式给音色属另一条既有路径，不误拒。
+        return {"type": "error", "message": f"Edge 引擎不支持 Kokoro 本地音色 ID：{voice}"}
     return {"type": "ok", "text": text, "engine": engine, "voice": voice, "speed": speed}
 
 _edge_voices_cache = None
@@ -2085,6 +2114,11 @@ async def _await_cleanup(awaitable):
                 cancellation_error = exc
         except Exception as exc:
             if cancellation_error is not None:
+                # 取消优先语义不变；但清理失败必须留痕——3.10 的任务机器在
+                # must_cancel 传播窗口会丢弃 raise-from 的 CancelledError
+                # (换成裸新实例)，__cause__ 在该运行面不可依赖，warning 是
+                # 跨版本等效观测。
+                logger.warning("清理失败但取消优先: %r", exc)
                 raise cancellation_error from exc
             raise
     if cancellation_error is not None:
@@ -3422,6 +3456,12 @@ async def synth_edge(text, voice, speed, queue, ws, cancel_event, prefetch: bool
             return_when=asyncio.FIRST_COMPLETED,
         )
         if cancel_wait in done:
+            if work.done() and not work.cancelled() and work.exception() is not None:
+                # 取消与真实失败同轮完成：语义上取消胜出，但 decoder 的真实
+                # 故障必须留痕(否则完全不可观测——审计发现)。
+                logger.warning(
+                    "synth_edge 与取消同轮完成且携带错误: %s", work.exception()
+                )
             return
 
         try:
